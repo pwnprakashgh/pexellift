@@ -89,7 +89,7 @@ async def upload_image(file: UploadFile = File(...)):
         
         # Store in database if available
         project_id = str(uuid.uuid4())
-        if projects_collection:
+        if projects_collection is not None:
             projects_collection.insert_one({
                 "project_id": project_id,
                 "original_image": data_url,
