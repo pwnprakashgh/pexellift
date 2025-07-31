@@ -1,75 +1,258 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
+import asyncio
 import uuid
-from datetime import datetime
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from pymongo import MongoClient
+import fal_client
+from dotenv import load_dotenv
+import base64
+from typing import Optional
+import logging
 
+# Load environment variables
+load_dotenv()
 
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+app = FastAPI(title="PixelLift API", description="AI-powered image enhancement platform")
 
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
-
-
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
-
-class StatusCheckCreate(BaseModel):
-    client_name: str
-
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
-
-# Include the router in the main app
-app.include_router(api_router)
-
+# CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
     allow_origins=["*"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# MongoDB connection
+try:
+    mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
+    db_name = os.environ.get('DB_NAME', 'pixellift_db')
+    client = MongoClient(mongo_url)
+    db = client[db_name]
+    projects_collection = db["projects"]
+    logger.info(f"Connected to MongoDB: {mongo_url}")
+except Exception as e:
+    logger.error(f"MongoDB connection error: {str(e)}")
+    projects_collection = None
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+# FAL API client setup
+fal_key = os.environ.get('FAL_KEY')
+if fal_key:
+    os.environ["FAL_KEY"] = fal_key
+    logger.info("FAL API key configured")
+else:
+    logger.warning("FAL_KEY not found in environment variables")
+
+# Request models
+class BackgroundRemovalRequest(BaseModel):
+    image_url: str
+
+class BackgroundReplaceRequest(BaseModel):
+    image_url: str
+    prompt: str
+
+class ImageUpscaleRequest(BaseModel):
+    image_url: str
+    scale: Optional[int] = 2
+
+class ImageEnhanceRequest(BaseModel):
+    image_url: str
+    brightness: Optional[float] = 0.0
+    contrast: Optional[float] = 0.0
+    saturation: Optional[float] = 0.0
+
+@app.get("/")
+async def root():
+    return {"message": "PixelLift API is running"}
+
+@app.get("/api/health")
+async def health_check():
+    return {"status": "healthy", "message": "PixelLift API is operational"}
+
+@app.post("/api/upload-image")
+async def upload_image(file: UploadFile = File(...)):
+    """Upload image and return base64 encoded data URL"""
+    try:
+        # Read file content
+        content = await file.read()
+        
+        # Convert to base64
+        base64_content = base64.b64encode(content).decode('utf-8')
+        data_url = f"data:{file.content_type};base64,{base64_content}"
+        
+        # Store in database if available
+        project_id = str(uuid.uuid4())
+        if projects_collection:
+            projects_collection.insert_one({
+                "project_id": project_id,
+                "original_image": data_url,
+                "filename": file.filename,
+                "content_type": file.content_type,
+                "created_at": asyncio.get_event_loop().time()
+            })
+        
+        return {
+            "success": True,
+            "project_id": project_id,
+            "image_url": data_url,
+            "filename": file.filename
+        }
+    except Exception as e:
+        logger.error(f"Upload error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+@app.post("/api/remove-background")
+async def remove_background(request: BackgroundRemovalRequest):
+    """Remove background from image using FAL AI"""
+    try:
+        logger.info(f"Removing background for image")
+        
+        handler = await fal_client.submit_async(
+            "fal-ai/birefnet",
+            arguments={
+                "image_url": request.image_url,
+                "model": "General Use (Light)",
+                "operating_resolution": "1024x1024"
+            }
+        )
+        
+        result = await handler.get()
+        
+        return {
+            "success": True,
+            "result_image": result.get("image", {}).get("url"),
+            "processing_time": result.get("timings", {}).get("inference", 0)
+        }
+    except Exception as e:
+        logger.error(f"Background removal error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Background removal failed: {str(e)}")
+
+@app.post("/api/upscale-image")
+async def upscale_image(request: ImageUpscaleRequest):
+    """Upscale image using FAL AI"""
+    try:
+        logger.info(f"Upscaling image with scale factor {request.scale}")
+        
+        handler = await fal_client.submit_async(
+            "fal-ai/clarity-upscaler",
+            arguments={
+                "image_url": request.image_url,
+                "scale_factor": request.scale,
+                "dynamic": 6,
+                "creativity": 0.35,
+                "resemblance": 0.6,
+                "hdr": 1,
+                "sharpness": 2
+            }
+        )
+        
+        result = await handler.get()
+        
+        return {
+            "success": True,
+            "result_image": result.get("image", {}).get("url"),
+            "processing_time": result.get("timings", {}).get("inference", 0)
+        }
+    except Exception as e:
+        logger.error(f"Upscaling error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Upscaling failed: {str(e)}")
+
+@app.post("/api/generate-background")
+async def generate_background(request: BackgroundReplaceRequest):
+    """Generate new background using AI"""
+    try:
+        logger.info(f"Generating background with prompt: {request.prompt}")
+        
+        handler = await fal_client.submit_async(
+            "fal-ai/flux/dev",
+            arguments={
+                "prompt": request.prompt,
+                "image_size": "landscape_16_9",
+                "num_inference_steps": 28,
+                "guidance_scale": 3.5,
+                "num_images": 1,
+                "enable_safety_checker": True
+            }
+        )
+        
+        result = await handler.get()
+        
+        return {
+            "success": True,
+            "result_image": result.get("images", [{}])[0].get("url"),
+            "prompt": request.prompt,
+            "processing_time": result.get("timings", {}).get("inference", 0)
+        }
+    except Exception as e:
+        logger.error(f"Background generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Background generation failed: {str(e)}")
+
+@app.post("/api/enhance-portrait")
+async def enhance_portrait(request: BackgroundRemovalRequest):
+    """Enhance portrait/face details using FAL AI"""
+    try:
+        logger.info("Enhancing portrait")
+        
+        handler = await fal_client.submit_async(
+            "fal-ai/ccsr",
+            arguments={
+                "image_url": request.image_url,
+                "enable_lr_enhance": True,
+                "lr_enhance_strength": 1.0,
+                "enable_denoise": True,
+                "denoise_strength": 0.6
+            }
+        )
+        
+        result = await handler.get()
+        
+        return {
+            "success": True,
+            "result_image": result.get("image", {}).get("url"),
+            "processing_time": result.get("timings", {}).get("inference", 0)
+        }
+    except Exception as e:
+        logger.error(f"Portrait enhancement error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Portrait enhancement failed: {str(e)}")
+
+@app.get("/api/projects")
+async def get_projects():
+    """Get all projects"""
+    try:
+        if not projects_collection:
+            return {"success": True, "projects": []}
+        
+        projects = list(projects_collection.find({}, {"_id": 0}))
+        return {"success": True, "projects": projects}
+    except Exception as e:
+        logger.error(f"Get projects error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch projects: {str(e)}")
+
+@app.get("/api/project/{project_id}")
+async def get_project(project_id: str):
+    """Get specific project"""
+    try:
+        if not projects_collection:
+            raise HTTPException(status_code=404, detail="Database not available")
+        
+        project = projects_collection.find_one({"project_id": project_id}, {"_id": 0})
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        
+        return {"success": True, "project": project}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Get project error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch project: {str(e)}")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8001)
