@@ -5,7 +5,8 @@ import { Card } from './components/ui/card';
 import { Slider } from './components/ui/slider';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
-import { toast, Toaster } from './components/ui/sonner';
+import { toast } from 'sonner';
+import { Toaster } from './components/ui/sonner';
 import './App.css';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
