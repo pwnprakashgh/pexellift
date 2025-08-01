@@ -1,8 +1,10 @@
 import os
 import asyncio
 import uuid
+import time
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from pymongo import MongoClient
@@ -11,6 +13,9 @@ from dotenv import load_dotenv
 import base64
 from typing import Optional
 import logging
+from functools import lru_cache
+import redis
+import json
 
 # Load environment variables
 load_dotenv()
@@ -21,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="PixelLift API", description="AI-powered image enhancement platform")
 
+# Add GZip compression middleware
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -29,6 +37,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Redis cache setup
+try:
+    redis_url = os.environ.get('REDIS_URL', 'redis://localhost:6379')
+    cache = redis.from_url(redis_url, decode_responses=True)
+    logger.info(f"Connected to Redis: {redis_url}")
+except Exception as e:
+    logger.warning(f"Redis connection failed: {str(e)}. Caching disabled.")
+    cache = None
 
 # MongoDB connection
 try:
@@ -49,6 +66,47 @@ if fal_key:
     logger.info("FAL API key configured")
 else:
     logger.warning("FAL_KEY not found in environment variables")
+
+# Cache helper functions
+def get_cache_key(prefix: str, *args) -> str:
+    """Generate a cache key from prefix and arguments"""
+    return f"{prefix}:" + ":".join(str(arg) for arg in args)
+
+def get_from_cache(key: str):
+    """Get value from cache"""
+    if not cache:
+        return None
+    try:
+        value = cache.get(key)
+        return json.loads(value) if value else None
+    except Exception as e:
+        logger.warning(f"Cache get error: {e}")
+        return None
+
+def set_cache(key: str, value, expire: int = 3600):
+    """Set value in cache with expiration"""
+    if not cache:
+        return
+    try:
+        cache.setex(key, expire, json.dumps(value))
+    except Exception as e:
+        logger.warning(f"Cache set error: {e}")
+
+# Performance monitoring decorator
+def monitor_performance(func):
+    """Decorator to monitor API endpoint performance"""
+    async def wrapper(*args, **kwargs):
+        start_time = time.time()
+        try:
+            result = await func(*args, **kwargs)
+            duration = time.time() - start_time
+            logger.info(f"{func.__name__} completed in {duration:.2f}s")
+            return result
+        except Exception as e:
+            duration = time.time() - start_time
+            logger.error(f"{func.__name__} failed after {duration:.2f}s: {str(e)}")
+            raise
+    return wrapper
 
 # Request models
 class BackgroundRemovalRequest(BaseModel):
@@ -109,6 +167,7 @@ async def upload_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 @app.post("/api/remove-background")
+@monitor_performance
 async def remove_background(request: BackgroundRemovalRequest):
     """Remove background from image using FAL AI"""
     try:
@@ -135,6 +194,7 @@ async def remove_background(request: BackgroundRemovalRequest):
         raise HTTPException(status_code=500, detail=f"Background removal failed: {str(e)}")
 
 @app.post("/api/upscale-image")
+@monitor_performance
 async def upscale_image(request: ImageUpscaleRequest):
     """Upscale image using FAL AI"""
     try:
@@ -165,6 +225,7 @@ async def upscale_image(request: ImageUpscaleRequest):
         raise HTTPException(status_code=500, detail=f"Upscaling failed: {str(e)}")
 
 @app.post("/api/generate-background")
+@monitor_performance
 async def generate_background(request: BackgroundReplaceRequest):
     """Generate new background using AI"""
     try:
@@ -195,6 +256,7 @@ async def generate_background(request: BackgroundReplaceRequest):
         raise HTTPException(status_code=500, detail=f"Background generation failed: {str(e)}")
 
 @app.post("/api/enhance-portrait")
+@monitor_performance
 async def enhance_portrait(request: BackgroundRemovalRequest):
     """Enhance portrait/face details using FAL AI"""
     try:

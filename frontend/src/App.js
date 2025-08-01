@@ -1,13 +1,21 @@
-import React, { useState, useRef, useCallback } from 'react';
-import { Upload, Download, Sparkles, Layers, Zap, Settings, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
+import React, { useState, useRef, useCallback, Suspense, lazy, useEffect } from 'react';
+import Upload from 'lucide-react/dist/esm/icons/upload';
+import Download from 'lucide-react/dist/esm/icons/download';
+import Sparkles from 'lucide-react/dist/esm/icons/sparkles';
+import Loader2 from 'lucide-react/dist/esm/icons/loader-2';
+import CheckCircle from 'lucide-react/dist/esm/icons/check-circle';
+import AlertCircle from 'lucide-react/dist/esm/icons/alert-circle';
 import { Button } from './components/ui/button';
 import { Card } from './components/ui/card';
-import { Slider } from './components/ui/slider';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { toast } from 'sonner';
 import { Toaster } from './components/ui/sonner';
+import LazyImage from './components/LazyImage';
+import { initPerformanceMonitoring, measurePerformance, trackApiCall } from './utils/performance';
 import './App.css';
+
+// Lazy load heavy components
+const ProcessingPanel = lazy(() => import('./components/ProcessingPanel'));
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -30,6 +38,11 @@ function App() {
   
   const fileInputRef = useRef(null);
   const compareRef = useRef(null);
+
+  // Initialize performance monitoring
+  useEffect(() => {
+    initPerformanceMonitoring();
+  }, []);
 
   const showToast = (message, type = 'success') => {
     if (type === 'success') {
@@ -91,22 +104,25 @@ function App() {
     e.preventDefault();
   }, []);
 
-  const removeBackground = async () => {
+  const removeBackground = measurePerformance('removeBackground', async () => {
     if (!uploadedImage) return;
 
     try {
       setIsProcessing(true);
       setProcessingStep('Removing background with AI...');
 
+      const startTime = performance.now();
       const response = await fetch(`${BACKEND_URL}/api/remove-background`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image_url: uploadedImage }),
       });
+      const duration = performance.now() - startTime;
 
       const data = await response.json();
 
       if (data.success) {
+        trackApiCall('/api/remove-background', duration, true);
         setProcessedImage(data.result_image);
         setShowComparison(true);
         showSuccessDialog(
@@ -114,6 +130,7 @@ function App() {
           'Your image background has been removed with AI precision. Use the slider to compare before and after.'
         );
       } else {
+        trackApiCall('/api/remove-background', duration, false);
         throw new Error('Background removal failed');
       }
     } catch (error) {
@@ -123,7 +140,7 @@ function App() {
       setIsProcessing(false);
       setProcessingStep('');
     }
-  };
+  });
 
   const upscaleImage = async () => {
     if (!uploadedImage) return;
@@ -284,7 +301,7 @@ function App() {
             </p>
           </div>
           <div className="hero-image">
-            <img 
+            <LazyImage 
               src="https://images.unsplash.com/photo-1487537708572-3c850b5e856e?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2MzR8MHwxfHNlYXJjaHwyfHxwaG90byUyMGVkaXRpbmd8ZW58MHx8fHwxNzUzOTY0OTEzfDA&ixlib=rb-4.1.0&q=85"
               alt="AI Image Enhancement"
               className="hero-img"
@@ -332,157 +349,53 @@ function App() {
 
         {/* Processing Section */}
         {uploadedImage && (
-          <section className="processing-section">
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="processing-tabs">
-              <TabsList className="tabs-list">
-                <TabsTrigger value="remove" className="tab-trigger">
-                  <Layers className="tab-icon" />
-                  Remove Background
-                </TabsTrigger>
-                <TabsTrigger value="upscale" className="tab-trigger">
-                  <Zap className="tab-icon" />
-                  Upscale HD
-                </TabsTrigger>
-                <TabsTrigger value="generate" className="tab-trigger">
-                  <Sparkles className="tab-icon" />
-                  AI Background
-                </TabsTrigger>
-                <TabsTrigger value="enhance" className="tab-trigger">
-                  <Settings className="tab-icon" />
-                  Enhance Portrait
-                </TabsTrigger>
-              </TabsList>
-
-              <TabsContent value="remove" className="tab-content">
-                <Card className="feature-card">
-                  <div className="feature-header">
-                    <Layers className="feature-icon" />
-                    <div>
-                      <h3>Background Removal</h3>
-                      <p>Remove backgrounds with AI precision</p>
-                    </div>
-                  </div>
-                  <Button 
-                    onClick={removeBackground}
-                    disabled={isProcessing}
-                    className="feature-button"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <Loader2 className="animate-spin button-icon" />
-                        Processing...
-                      </>
-                    ) : (
-                      'Remove Background'
-                    )}
-                  </Button>
-                </Card>
-              </TabsContent>
-
-              <TabsContent value="upscale" className="tab-content">
-                <Card className="feature-card">
-                  <div className="feature-header">
-                    <Zap className="feature-icon" />
-                    <div>
-                      <h3>HD Upscaling</h3>
-                      <p>Enhance resolution with AI technology</p>
-                    </div>
-                  </div>
-                  <Button 
-                    onClick={upscaleImage}
-                    disabled={isProcessing}
-                    className="feature-button"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <Loader2 className="animate-spin button-icon" />
-                        Processing...
-                      </>
-                    ) : (
-                      'Upscale to HD'
-                    )}
-                  </Button>
-                </Card>
-              </TabsContent>
-
-              <TabsContent value="generate" className="tab-content">
-                <Card className="feature-card">
-                  <div className="feature-header">
-                    <Sparkles className="feature-icon" />
-                    <div>
-                      <h3>AI Background Generation</h3>
-                      <p>Create stunning backgrounds from text</p>
-                    </div>
-                  </div>
-                  <div className="prompt-input">
-                    <input
-                      type="text"
-                      placeholder="Describe the background you want..."
-                      value={backgroundPrompt}
-                      onChange={(e) => setBackgroundPrompt(e.target.value)}
-                      className="prompt-field"
-                    />
-                  </div>
-                  <Button 
-                    onClick={generateBackground}
-                    disabled={isProcessing || !backgroundPrompt}
-                    className="feature-button"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <Loader2 className="animate-spin button-icon" />
-                        Generating...
-                      </>
-                    ) : (
-                      'Generate Background'
-                    )}
-                  </Button>
-                </Card>
-              </TabsContent>
-
-              <TabsContent value="enhance" className="tab-content">
-                <Card className="feature-card">
-                  <div className="feature-header">
-                    <Settings className="feature-icon" />
-                    <div>
-                      <h3>Portrait Enhancement</h3>
-                      <p>Enhance faces and details with AI</p>
-                    </div>
-                  </div>
-                  <Button 
-                    onClick={enhancePortrait}
-                    disabled={isProcessing}
-                    className="feature-button"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <Loader2 className="animate-spin button-icon" />
-                        Processing...
-                      </>
-                    ) : (
-                      'Enhance Portrait'
-                    )}
-                  </Button>
-                </Card>
-              </TabsContent>
-            </Tabs>
-
-            {/* Processing Status */}
-            {isProcessing && (
-              <Card className="processing-status">
-                <div className="processing-content">
-                  <Loader2 className="animate-spin processing-icon" />
-                  <div>
-                    <h4>Processing your image...</h4>
-                    <p>{processingStep}</p>
-                  </div>
+          <Suspense fallback={
+            <Card className="processing-status">
+              <div className="processing-content">
+                <Loader2 className="animate-spin processing-icon" />
+                <div>
+                  <h4>Loading processing options...</h4>
+                  <p>Please wait while we prepare the AI tools</p>
                 </div>
-                <div className="processing-bar">
-                  <div className="processing-progress"></div>
-                </div>
-              </Card>
-            )}
-          </section>
+              </div>
+            </Card>
+          }>
+            <ProcessingPanel
+              uploadedImage={uploadedImage}
+              isProcessing={isProcessing}
+              processingStep={processingStep}
+              activeTab={activeTab}
+              setActiveTab={setActiveTab}
+              backgroundPrompt={backgroundPrompt}
+              setBackgroundPrompt={setBackgroundPrompt}
+              brightness={brightness}
+              setBrightness={setBrightness}
+              contrast={contrast}
+              setContrast={setContrast}
+              saturation={saturation}
+              setSaturation={setSaturation}
+              removeBackground={removeBackground}
+              upscaleImage={upscaleImage}
+              generateBackground={generateBackground}
+              enhancePortrait={enhancePortrait}
+            />
+          </Suspense>
+        )}
+
+        {/* Processing Status */}
+        {isProcessing && (
+          <Card className="processing-status">
+            <div className="processing-content">
+              <Loader2 className="animate-spin processing-icon" />
+              <div>
+                <h4>Processing your image...</h4>
+                <p>{processingStep}</p>
+              </div>
+            </div>
+            <div className="processing-bar">
+              <div className="processing-progress"></div>
+            </div>
+          </Card>
         )}
 
         {/* Comparison Section */}
